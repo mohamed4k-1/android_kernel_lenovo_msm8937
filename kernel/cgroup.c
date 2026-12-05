@@ -1875,6 +1875,32 @@ static struct file_system_type cgroup_fs_type = {
 	.kill_sb = cgroup_kill_sb,
 };
 
+/*
+ * cgroup2 compatibility shim for the 3.18 default hierarchy.
+ *
+ * Android 12 userspace (libprocessgroup) mounts a "cgroup2" filesystem on
+ * /sys/fs/cgroup and creates uid_<N>/pid_<N> groups in it to track and kill
+ * process trees.  The full cgroup2 implementation appeared in 4.5; 3.18
+ * already has the unified (sane_behavior) default hierarchy on kernfs, so
+ * expose that hierarchy through a "cgroup2" filesystem type.  No controllers
+ * are enabled on it, which is all that process-group tracking needs.
+ */
+static struct dentry *cgroup2_mount(struct file_system_type *fs_type,
+				    int flags, const char *unused_dev_name,
+				    void *data)
+{
+	/* parse_cgroupfs_options() modifies its argument, so use a writable copy */
+	char opts[] = "__DEVEL__sane_behavior";
+
+	return cgroup_mount(fs_type, flags, unused_dev_name, opts);
+}
+
+static struct file_system_type cgroup2_fs_type = {
+	.name = "cgroup2",
+	.mount = cgroup2_mount,
+	.kill_sb = cgroup_kill_sb,
+};
+
 static struct kobject *cgroup_kobj;
 
 /**
@@ -4063,7 +4089,8 @@ int cgroupstats_build(struct cgroupstats *stats, struct dentry *dentry)
 	struct task_struct *tsk;
 
 	/* it should be kernfs_node belonging to cgroupfs and is a directory */
-	if (dentry->d_sb->s_type != &cgroup_fs_type || !kn ||
+	if ((dentry->d_sb->s_type != &cgroup_fs_type &&
+	     dentry->d_sb->s_type != &cgroup2_fs_type) || !kn ||
 	    kernfs_type(kn) != KERNFS_DIR)
 		return -EINVAL;
 
@@ -5054,6 +5081,13 @@ int __init cgroup_init(void)
 		return err;
 	}
 
+	err = register_filesystem(&cgroup2_fs_type);
+	if (err < 0) {
+		unregister_filesystem(&cgroup_fs_type);
+		kobject_put(cgroup_kobj);
+		return err;
+	}
+
 	proc_create("cgroups", 0, NULL, &proc_cgroupstats_operations);
 	return 0;
 }
@@ -5420,7 +5454,8 @@ struct cgroup_subsys_state *css_tryget_online_from_dir(struct dentry *dentry,
 	struct cgroup *cgrp;
 
 	/* is @dentry a cgroup dir? */
-	if (dentry->d_sb->s_type != &cgroup_fs_type || !kn ||
+	if ((dentry->d_sb->s_type != &cgroup_fs_type &&
+	     dentry->d_sb->s_type != &cgroup2_fs_type) || !kn ||
 	    kernfs_type(kn) != KERNFS_DIR)
 		return ERR_PTR(-EBADF);
 
